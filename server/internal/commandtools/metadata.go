@@ -264,6 +264,8 @@ var baseRuntimeTools = append(skillManagementTools, []RuntimeToolMetadata{
 				"include_linked_docs":      map[string]any{"type": "boolean", "description": "Whether to include linked document metadata."},
 				"include_document_content": map[string]any{"type": "boolean", "description": "Whether to include linked document content text. Only used when include_linked_docs is true."},
 				"include_comments":         map[string]any{"type": "boolean", "description": "Whether to include task comments."},
+				"comments_limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "Comments per task when include_comments is true. Default 50. Each task reports comments_has_more and comments_next_offset."},
+				"comments_offset":          map[string]any{"type": "integer", "minimum": 0, "description": "Comments to skip per task when include_comments is true. Use comments_next_offset from the previous reply."},
 				"include_git_links":        map[string]any{"type": "boolean", "description": "Whether to include git links for each task."},
 			},
 			"required":             []string{},

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -80,9 +81,10 @@ func (s *MCPService) ExecuteTool(ctx context.Context, principal *model.MCPPrinci
 	if err != nil {
 		return nil, fmt.Errorf("encode MCP tool result: %w", err)
 	}
-	if len(encoded) > _mcpResultMaxBytes {
+	if err := checkMCPResultSize(encoded); err != nil {
 		s.audit(ctx, effective, "tool.call", name, "error", "result_too_large", cleanArguments, nil)
-		return nil, fmt.Errorf("tool result exceeds %d bytes; narrow the request", _mcpResultMaxBytes)
+		slog.WarnContext(ctx, "MCP tool result over size cap", "tool", name, "bytes", len(encoded), "cap", _mcpResultMaxBytes)
+		return nil, err
 	}
 	if tool.Mutating {
 		record := &model.MCPIdempotencyRecord{

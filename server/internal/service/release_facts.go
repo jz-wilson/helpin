@@ -391,15 +391,9 @@ func (s *ReleaseFactsService) GetTaskContext(ctx context.Context, workspaceID st
 			if err != nil {
 				return nil, err
 			}
-			for _, comment := range comments {
-				item.Comments = append(item.Comments, model.TaskContextComment{
-					CommentID:  comment.Comment.ID,
-					AuthorID:   comment.Author.ID,
-					AuthorName: comment.Author.FullName,
-					Body:       strings.TrimSpace(comment.Comment.Body),
-					ReplyCount: comment.ReplyCount,
-				})
-			}
+			page := pageTaskContextComments(comments, req.CommentsLimit, req.CommentsOffset)
+			item.Comments = page.Comments
+			item.CommentsTotal, item.CommentsHasMore, item.CommentsNextOffset = page.Total, page.HasMore, page.NextOffset
 		}
 
 		if req.IncludeLinkedDocs {

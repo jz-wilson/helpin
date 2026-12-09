@@ -84,6 +84,8 @@ type GetTaskContextRequest struct {
 	IncludeLinkedDocs      bool     `json:"include_linked_docs,omitempty"`
 	IncludeDocumentContent bool     `json:"include_document_content,omitempty"`
 	IncludeComments        bool     `json:"include_comments,omitempty"`
+	CommentsLimit          int      `json:"comments_limit,omitempty"`
+	CommentsOffset         int      `json:"comments_offset,omitempty"`
 	IncludeGitLinks        bool     `json:"include_git_links,omitempty"`
 }
 
@@ -131,6 +133,11 @@ type TaskContextItem struct {
 	LinkedDocs      []TaskContextDocument `json:"linked_docs,omitempty"`
 	GitLinks        []TaskContextGitLink  `json:"git_links,omitempty"`
 	Comments        []TaskContextComment  `json:"comments,omitempty"`
+	// CommentsTotal, CommentsHasMore and CommentsNextOffset describe the page of
+	// Comments when include_comments is set.
+	CommentsTotal      int  `json:"comments_total,omitempty"`
+	CommentsHasMore    bool `json:"comments_has_more,omitempty"`
+	CommentsNextOffset int  `json:"comments_next_offset,omitempty"`
 }
 
 type GetTaskContextResult struct {
