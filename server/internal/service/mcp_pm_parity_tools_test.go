@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -65,6 +66,160 @@ func TestListTaskCommentsExposesOnlyPublicFields(t *testing.T) {
 	}
 	if jsonContains(encoded, "sam@example.com") {
 		t.Fatalf("comments leaked author email: %s", encoded)
+	}
+}
+
+func numberedMCPComments(n, bodyBytes int) fakeMCPPMCommentLister {
+	threads := make(fakeMCPPMCommentLister, 0, n)
+	for i := 1; i <= n; i++ {
+		threads = append(threads, model.CommentWithAuthor{
+			Comment: model.PMComment{ID: "c-" + strconv.Itoa(i), AuthorID: "user-1", Body: strings.Repeat("x", bodyBytes)},
+			Author:  model.User{ID: "user-1", FullName: "Ava"},
+		})
+	}
+	return threads
+}
+
+func listCommentsData(t *testing.T, arguments string, threads fakeMCPPMCommentLister) map[string]any {
+	t.Helper()
+	service, principal, actor, _, _ := setupMCPPMToolTest()
+	service.pmComments = threads
+	result, err := service.executeSpecialMCPTool(context.Background(), principal, actor, "list_task_comments", json.RawMessage(arguments))
+	if err != nil {
+		t.Fatalf("list_task_comments error = %v", err)
+	}
+	data, ok := result.Data.(map[string]any)
+	if !ok {
+		t.Fatalf("data = %#v", result.Data)
+	}
+	return data
+}
+
+func commentIDs(t *testing.T, data map[string]any) []string {
+	t.Helper()
+	items, _ := data["items"].([]map[string]any)
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item["id"].(string))
+	}
+	return ids
+}
+
+func TestListTaskCommentsPagesWithLimitAndOffset(t *testing.T) {
+	threads := numberedMCPComments(5, 10)
+	data := listCommentsData(t, `{"task_id":"task-1","limit":2,"offset":2}`, threads)
+	if got := strings.Join(commentIDs(t, data), ","); got != "c-3,c-4" {
+		t.Fatalf("page ids = %s, want c-3,c-4", got)
+	}
+	if data["total"] != 5 || data["has_more"] != true || data["next_offset"] != 4 {
+		t.Fatalf("paging = total %v has_more %v next_offset %v", data["total"], data["has_more"], data["next_offset"])
+	}
+	last := listCommentsData(t, `{"task_id":"task-1","limit":2,"offset":4}`, threads)
+	if got := strings.Join(commentIDs(t, last), ","); got != "c-5" || last["has_more"] != false {
+		t.Fatalf("last page ids = %s has_more = %v", got, last["has_more"])
+	}
+	if _, present := last["next_offset"]; present {
+		t.Fatalf("last page must not carry next_offset: %v", last["next_offset"])
+	}
+}
+
+func TestListTaskCommentsStaysUnderResultCap(t *testing.T) {
+	// 6 threads of 100 KB would be ~600 KB. The page must be cut to fit and
+	// say how to continue, so a card with a huge history stays readable.
+	threads := numberedMCPComments(6, 100*1024)
+	data := listCommentsData(t, `{"task_id":"task-1"}`, threads)
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if len(encoded) >= _mcpResultMaxBytes {
+		t.Fatalf("page is %d bytes, want under cap %d", len(encoded), _mcpResultMaxBytes)
+	}
+	ids := commentIDs(t, data)
+	if len(ids) == 0 || len(ids) >= 6 || data["has_more"] != true || data["next_offset"] != len(ids) {
+		t.Fatalf("ids = %v has_more = %v next_offset = %v", ids, data["has_more"], data["next_offset"])
+	}
+}
+
+func TestListTaskCommentsAlwaysReturnsFirstThread(t *testing.T) {
+	data := listCommentsData(t, `{"task_id":"task-1"}`, numberedMCPComments(2, 230*1024))
+	if got := strings.Join(commentIDs(t, data), ","); got != "c-1" || data["has_more"] != true {
+		t.Fatalf("ids = %s has_more = %v, want c-1 and has_more", got, data["has_more"])
+	}
+}
+
+func TestListTaskCommentsRejectsBadPaging(t *testing.T) {
+	service, principal, actor, _, _ := setupMCPPMToolTest()
+	service.pmComments = numberedMCPComments(1, 1)
+	for _, arguments := range []string{
+		`{"task_id":"task-1","limit":0}`,
+		`{"task_id":"task-1","limit":-1}`,
+		`{"task_id":"task-1","offset":-1}`,
+	} {
+		_, err := service.executeSpecialMCPTool(context.Background(), principal, actor, "list_task_comments", json.RawMessage(arguments))
+		if !errors.Is(err, ErrMCPInvalidArguments) {
+			t.Fatalf("%s error = %v, want ErrMCPInvalidArguments", arguments, err)
+		}
+	}
+}
+
+func TestListTaskCommentsSchemaPublishesPaging(t *testing.T) {
+	for _, tool := range pmParityMCPToolDefinitions() {
+		if tool.Name != "list_task_comments" {
+			continue
+		}
+		properties, _ := tool.InputSchema["properties"].(map[string]any)
+		for _, key := range []string{"task_id", "limit", "offset"} {
+			if _, ok := properties[key]; !ok {
+				t.Fatalf("list_task_comments schema missing %q", key)
+			}
+		}
+		return
+	}
+	t.Fatal("list_task_comments definition missing")
+}
+
+func TestOversizeMCPResultIsAClearToolError(t *testing.T) {
+	err := checkMCPResultSize(make([]byte, _mcpResultMaxBytes+1))
+	var toolErr *MCPToolError
+	if !errors.As(err, &toolErr) || toolErr.Code != MCPErrorCodeResultTooLarge {
+		t.Fatalf("error = %v, want MCPToolError %s", err, MCPErrorCodeResultTooLarge)
+	}
+	if !strings.Contains(strings.ToLower(toolErr.Message), "narrow the request") {
+		t.Fatalf("message = %q, want narrowing guidance", toolErr.Message)
+	}
+	if got := mcpReasonCode(err); got != "result_too_large" {
+		t.Fatalf("reason code = %q, want result_too_large", got)
+	}
+	if err := checkMCPResultSize(make([]byte, _mcpResultMaxBytes)); err != nil {
+		t.Fatalf("result exactly at cap error = %v, want nil", err)
+	}
+}
+
+func TestTaskContextCommentsPageIsBoundedAndReportsMore(t *testing.T) {
+	threads := []model.CommentWithAuthor(numberedMCPComments(120, 10))
+	page := pageTaskContextComments(threads, 0, 0)
+	if len(page.Comments) != _mcpCommentsDefaultLimit || page.Total != 120 || !page.HasMore || page.NextOffset != _mcpCommentsDefaultLimit {
+		t.Fatalf("default page = %d comments, total %d, has_more %v, next %d", len(page.Comments), page.Total, page.HasMore, page.NextOffset)
+	}
+	if page.Comments[0].CommentID != "c-1" {
+		t.Fatalf("first comment = %s, want c-1", page.Comments[0].CommentID)
+	}
+	next := pageTaskContextComments(threads, 50, page.NextOffset)
+	if next.Comments[0].CommentID != "c-51" || len(next.Comments) != 50 {
+		t.Fatalf("second page starts at %s with %d comments", next.Comments[0].CommentID, len(next.Comments))
+	}
+	tail := pageTaskContextComments(threads, 50, 100)
+	if len(tail.Comments) != 20 || tail.HasMore {
+		t.Fatalf("tail = %d comments, has_more %v", len(tail.Comments), tail.HasMore)
+	}
+	past := pageTaskContextComments(threads, 50, 500)
+	if len(past.Comments) != 0 || past.HasMore || past.Total != 120 {
+		t.Fatalf("offset past end = %#v", past)
+	}
+	big := pageTaskContextComments([]model.CommentWithAuthor(numberedMCPComments(6, 100*1024)), 0, 0)
+	if len(big.Comments) == 0 || len(big.Comments) >= 6 || !big.HasMore || big.NextOffset != len(big.Comments) {
+		t.Fatalf("oversize page = %d comments, has_more %v, next %d", len(big.Comments), big.HasMore, big.NextOffset)
 	}
 }
 

@@ -8842,6 +8842,27 @@
         "operationId": "getTaskContext",
         "parameters": [
           {
+            "description": "Comments per task when include_comments is true. Default 50. Each task reports comments_has_more and comments_next_offset.",
+            "in": "query",
+            "name": "comments_limit",
+            "required": false,
+            "schema": {
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Comments to skip per task when include_comments is true. Use comments_next_offset from the previous reply.",
+            "in": "query",
+            "name": "comments_offset",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
             "description": "Whether to include task comments.",
             "in": "query",
             "name": "include_comments",
@@ -9575,7 +9596,7 @@
     },
     "/tasks/{task_id}/comments": {
       "get": {
-        "description": "List a task's comments with replies, newest threads last. Authors are returned by ID and name.\n\n**Required scope:** `helpin.pm.read`.",
+        "description": "List a task's comments with replies, oldest threads first. Authors are returned by ID and name. Results are paged: pass limit (default 50, max 200) and offset, and follow next_offset while has_more is true. A page is also cut to stay under the reply size cap.\n\n**Required scope:** `helpin.pm.read`.",
         "operationId": "listTaskComments",
         "parameters": [
           {
@@ -9585,6 +9606,27 @@
             "schema": {
               "minLength": 1,
               "type": "string"
+            }
+          },
+          {
+            "description": "Threads per page. Default 50.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Threads to skip. Use next_offset from the previous page.",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
             }
           }
         ],
