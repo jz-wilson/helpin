@@ -13,15 +13,14 @@ const (
 	_mcpCommentsDefaultLimit = 50
 	// _mcpCommentsMaxLimit is the largest page a caller may ask for.
 	_mcpCommentsMaxLimit = 200
-	// _mcpCommentsPageBudget keeps one list_task_comments page well under
-	// _mcpResultMaxBytes, so a card with a long history stays readable.
-	_mcpCommentsPageBudget = 192 * 1024
+	// _mcpCommentsPageBudget keeps one list_task_comments page readable by the
+	// MCP client, not only under _mcpResultMaxBytes: Claude Code refuses a tool
+	// reply over about 40,000 characters.
+	_mcpCommentsPageBudget = 32 * 1024
 	// _mcpTaskContextCommentsBudget is the per-task comment budget in
-	// get_task_context, which can return up to 50 tasks in one reply.
-	_mcpTaskContextCommentsBudget = 48 * 1024
-	// _mcpCommentOverheadBytes approximates the JSON keys and IDs around a
-	// comment body in a task-context comment.
-	_mcpCommentOverheadBytes = 256
+	// get_task_context. It is smaller because the same reply carries the task's
+	// description and state.
+	_mcpTaskContextCommentsBudget = 24 * 1024
 )
 
 // MCPErrorCodeResultTooLarge reports a tool reply over the result cap.
@@ -85,21 +84,23 @@ func newMCPCommentPaging(total, end int) mcpCommentPaging {
 // pagedMCPCommentViews returns one page of comment threads as public views.
 func pagedMCPCommentViews(threads []model.CommentWithAuthor, limit, offset int) ([]map[string]any, mcpCommentPaging) {
 	views := make([]map[string]any, len(threads))
-	sizes := make([]int, len(threads))
 	size := func(i int) int {
-		if views[i] == nil {
-			views[i] = mcpCommentView(threads[i])
-			encoded, err := json.Marshal(views[i])
-			if err != nil {
-				sizes[i] = _mcpCommentsPageBudget
-			} else {
-				sizes[i] = len(encoded)
-			}
-		}
-		return sizes[i]
+		views[i] = mcpCommentView(threads[i])
+		return encodedCommentSize(views[i], _mcpCommentsPageBudget)
 	}
 	start, end := commentPageWindow(len(threads), limit, offset, _mcpCommentsPageBudget, size)
 	return views[start:end], newMCPCommentPaging(len(threads), end)
+}
+
+// encodedCommentSize returns the JSON size of one comment, which can be several
+// times its raw length because angle brackets are escaped. A comment that cannot
+// be encoded counts as a full page.
+func encodedCommentSize(view any, budget int) int {
+	encoded, err := json.Marshal(view)
+	if err != nil {
+		return budget
+	}
+	return len(encoded)
 }
 
 // taskContextCommentPage is one page of comments inside get_task_context.
@@ -113,23 +114,24 @@ type taskContextCommentPage struct {
 // pageTaskContextComments returns one bounded page of a task's comments, oldest
 // first, with the total and where the next page starts.
 func pageTaskContextComments(threads []model.CommentWithAuthor, limit, offset int) taskContextCommentPage {
-	bodies := make([]string, len(threads))
-	for i, thread := range threads {
-		bodies[i] = thread.Comment.Body
-	}
-	start, end := commentPageWindow(len(threads), limit, offset, _mcpTaskContextCommentsBudget,
-		func(i int) int { return len(bodies[i]) + _mcpCommentOverheadBytes })
-	page := taskContextCommentPage{Comments: make([]model.TaskContextComment, 0, end-start)}
-	for _, thread := range threads[start:end] {
-		page.Comments = append(page.Comments, model.TaskContextComment{
+	views := make([]model.TaskContextComment, len(threads))
+	size := func(i int) int {
+		thread := threads[i]
+		views[i] = model.TaskContextComment{
 			CommentID:  thread.Comment.ID,
 			AuthorID:   thread.Author.ID,
 			AuthorName: thread.Author.FullName,
 			Body:       strings.TrimSpace(thread.Comment.Body),
 			ReplyCount: thread.ReplyCount,
-		})
+		}
+		return encodedCommentSize(views[i], _mcpTaskContextCommentsBudget)
 	}
+	start, end := commentPageWindow(len(threads), limit, offset, _mcpTaskContextCommentsBudget, size)
 	paging := newMCPCommentPaging(len(threads), end)
-	page.Total, page.HasMore, page.NextOffset = paging.Total, paging.HasMore, paging.NextOffset
-	return page
+	return taskContextCommentPage{
+		Comments:   views[start:end],
+		Total:      paging.Total,
+		HasMore:    paging.HasMore,
+		NextOffset: paging.NextOffset,
+	}
 }

@@ -141,6 +141,62 @@ func TestListTaskCommentsStaysUnderResultCap(t *testing.T) {
 	}
 }
 
+// clientReplyLimit is where Claude Code stops accepting a tool reply: 39,850
+// characters were accepted and 40,508 refused (measured 2026-12-26). A refused
+// reply reaches the model as an error, so a page has to fit under it.
+const clientReplyLimit = 40_000
+
+// htmlMCPComments builds comments whose bodies grow when encoded, because JSON
+// escapes every angle bracket to six characters.
+func htmlMCPComments(n int) fakeMCPPMCommentLister {
+	threads := numberedMCPComments(n, 0)
+	for i := range threads {
+		threads[i].Comment.Body = strings.Repeat("<li><p>done</p></li>", 100)
+	}
+	return threads
+}
+
+func TestListTaskCommentsPagesFitTheClientReplyLimit(t *testing.T) {
+	const count = 40
+	seen := 0
+	for offset, pages := 0, 0; ; pages++ {
+		if pages > count {
+			t.Fatal("paging did not finish")
+		}
+		data := listCommentsData(t, `{"task_id":"task-1","offset":`+strconv.Itoa(offset)+`}`, htmlMCPComments(count))
+		encoded, err := json.Marshal(data)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if len(encoded) >= clientReplyLimit {
+			t.Fatalf("page at offset %d is %d bytes, want under %d", offset, len(encoded), clientReplyLimit)
+		}
+		seen += len(commentIDs(t, data))
+		if data["has_more"] != true {
+			break
+		}
+		offset = data["next_offset"].(int)
+	}
+	if seen != count {
+		t.Fatalf("read %d threads over all pages, want %d", seen, count)
+	}
+}
+
+func TestTaskContextCommentsFitTheClientReplyLimit(t *testing.T) {
+	page := pageTaskContextComments([]model.CommentWithAuthor(htmlMCPComments(40)), 0, 0)
+	encoded, err := json.Marshal(page.Comments)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	// The same reply also carries the task's description and state.
+	if room := clientReplyLimit - 12_000; len(encoded) >= room {
+		t.Fatalf("comments are %d bytes, want under %d", len(encoded), room)
+	}
+	if len(page.Comments) == 0 || !page.HasMore || page.NextOffset != len(page.Comments) {
+		t.Fatalf("page = %d comments, has_more %v, next %d", len(page.Comments), page.HasMore, page.NextOffset)
+	}
+}
+
 func TestListTaskCommentsAlwaysReturnsFirstThread(t *testing.T) {
 	data := listCommentsData(t, `{"task_id":"task-1"}`, numberedMCPComments(2, 230*1024))
 	if got := strings.Join(commentIDs(t, data), ","); got != "c-1" || data["has_more"] != true {
