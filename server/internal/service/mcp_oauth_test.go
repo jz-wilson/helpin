@@ -279,8 +279,8 @@ func TestPublicMCPToolCatalogIsBoundedAndExcludesDeferredActions(t *testing.T) {
 	commands := NewInternalCommandService(nil, nil, nil, nil, nil, nil, nil, nil)
 	service := &MCPService{commands: commands}
 	catalog := service.buildToolCatalog()
-	if len(catalog) != 128 {
-		t.Fatalf("buildToolCatalog() returned %d tools, want 128", len(catalog))
+	if len(catalog) != 129 {
+		t.Fatalf("buildToolCatalog() returned %d tools, want 129", len(catalog))
 	}
 	expectedTools := map[string]struct {
 		toolset  string
@@ -312,6 +312,7 @@ func TestPublicMCPToolCatalogIsBoundedAndExcludesDeferredActions(t *testing.T) {
 		"create_task_checklist_item":         {MCPToolsetPM, true},
 		"update_task_checklist_item":         {MCPToolsetPM, true},
 		"get_task_context":                   {MCPToolsetPM, false},
+		"delete_task_comment":                {MCPToolsetPM, true},
 		"update_document":                    {MCPToolsetDocs, true},
 		"publish_document":                   {MCPToolsetDocs, true},
 		"unpublish_document":                 {MCPToolsetDocs, true},
