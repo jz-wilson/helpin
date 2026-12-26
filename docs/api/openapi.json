@@ -8853,7 +8853,7 @@
             }
           },
           {
-            "description": "Comments to skip per task when include_comments is true. Use comments_next_offset from the previous reply.",
+            "description": "Comments to skip per task when include_comments is true. Use comments_next_offset from the previous reply, one task per call: the offset applies to every task in the call.",
             "in": "query",
             "name": "comments_offset",
             "required": false,

@@ -13,14 +13,10 @@ const (
 	_mcpCommentsDefaultLimit = 50
 	// _mcpCommentsMaxLimit is the largest page a caller may ask for.
 	_mcpCommentsMaxLimit = 200
-	// _mcpCommentsPageBudget keeps one list_task_comments page readable by the
-	// MCP client, not only under _mcpResultMaxBytes: Claude Code refuses a tool
-	// reply over about 40,000 characters.
+	// _mcpCommentsPageBudget keeps a reply with comments readable by the MCP
+	// client, not only under _mcpResultMaxBytes: Claude Code refuses a tool reply
+	// over about 40,000 characters.
 	_mcpCommentsPageBudget = 32 * 1024
-	// _mcpTaskContextCommentsBudget is the per-task comment budget in
-	// get_task_context. It is smaller because the same reply carries the task's
-	// description and state.
-	_mcpTaskContextCommentsBudget = 24 * 1024
 )
 
 // MCPErrorCodeResultTooLarge reports a tool reply over the result cap.
@@ -33,7 +29,7 @@ func checkMCPResultSize(encoded []byte) error {
 		return nil
 	}
 	return newMCPToolError(MCPErrorCodeResultTooLarge, fmt.Sprintf(
-		"The result is too large (%d bytes, cap %d). Narrow the request: use limit and offset to read it in pages, or ask for fewer items.",
+		"The result is too large (%d bytes, cap %d). Narrow the request: ask for fewer items, or read it in pages with this tool's limit and offset arguments. If a page of one item is still too large, skip that item by raising the offset by one.",
 		len(encoded), _mcpResultMaxBytes))
 }
 
@@ -86,19 +82,19 @@ func pagedMCPCommentViews(threads []model.CommentWithAuthor, limit, offset int) 
 	views := make([]map[string]any, len(threads))
 	size := func(i int) int {
 		views[i] = mcpCommentView(threads[i])
-		return encodedCommentSize(views[i], _mcpCommentsPageBudget)
+		return encodedSize(views[i])
 	}
 	start, end := commentPageWindow(len(threads), limit, offset, _mcpCommentsPageBudget, size)
 	return views[start:end], newMCPCommentPaging(len(threads), end)
 }
 
-// encodedCommentSize returns the JSON size of one comment, which can be several
-// times its raw length because angle brackets are escaped. A comment that cannot
-// be encoded counts as a full page.
-func encodedCommentSize(view any, budget int) int {
-	encoded, err := json.Marshal(view)
+// encodedSize returns the JSON size of a value, which can be several times its
+// raw length because angle brackets are escaped. A value that cannot be encoded
+// counts as a full page.
+func encodedSize(value any) int {
+	encoded, err := json.Marshal(value)
 	if err != nil {
-		return budget
+		return _mcpCommentsPageBudget
 	}
 	return len(encoded)
 }
@@ -111,9 +107,25 @@ type taskContextCommentPage struct {
 	NextOffset int
 }
 
-// pageTaskContextComments returns one bounded page of a task's comments, oldest
-// first, with the total and where the next page starts.
-func pageTaskContextComments(threads []model.CommentWithAuthor, limit, offset int) taskContextCommentPage {
+// attachTaskContextComments adds one page of threads[i] to items[i]. The items
+// must be complete apart from their comments: what they already take up is
+// subtracted from the reply's budget, and the tasks share the rest evenly. Every
+// task with comments left still gets at least one.
+func attachTaskContextComments(items []model.TaskContextItem, threads [][]model.CommentWithAuthor, limit, offset int) {
+	if len(items) == 0 {
+		return
+	}
+	budget := (_mcpCommentsPageBudget - encodedSize(items)) / len(items)
+	for i := range items {
+		page := pageTaskContextComments(threads[i], limit, offset, budget)
+		items[i].Comments = page.Comments
+		items[i].CommentsTotal, items[i].CommentsHasMore, items[i].CommentsNextOffset = page.Total, page.HasMore, page.NextOffset
+	}
+}
+
+// pageTaskContextComments returns one page of a task's comments within budget
+// bytes, oldest first, with the total and where the next page starts.
+func pageTaskContextComments(threads []model.CommentWithAuthor, limit, offset, budget int) taskContextCommentPage {
 	views := make([]model.TaskContextComment, len(threads))
 	size := func(i int) int {
 		thread := threads[i]
@@ -124,9 +136,9 @@ func pageTaskContextComments(threads []model.CommentWithAuthor, limit, offset in
 			Body:       strings.TrimSpace(thread.Comment.Body),
 			ReplyCount: thread.ReplyCount,
 		}
-		return encodedCommentSize(views[i], _mcpTaskContextCommentsBudget)
+		return encodedSize(views[i])
 	}
-	start, end := commentPageWindow(len(threads), limit, offset, _mcpTaskContextCommentsBudget, size)
+	start, end := commentPageWindow(len(threads), limit, offset, budget, size)
 	paging := newMCPCommentPaging(len(threads), end)
 	return taskContextCommentPage{
 		Comments:   views[start:end],

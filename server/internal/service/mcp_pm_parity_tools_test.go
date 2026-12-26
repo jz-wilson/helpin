@@ -7,9 +7,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/helpin-ai/helpin/server/internal/authorization"
 	"github.com/helpin-ai/helpin/server/internal/model"
+	"github.com/helpin-ai/helpin/server/internal/repository"
 )
 
 func TestArchiveAndRestoreTask(t *testing.T) {
@@ -182,18 +184,67 @@ func TestListTaskCommentsPagesFitTheClientReplyLimit(t *testing.T) {
 	}
 }
 
-func TestTaskContextCommentsFitTheClientReplyLimit(t *testing.T) {
-	page := pageTaskContextComments([]model.CommentWithAuthor(htmlMCPComments(40)), 0, 0)
-	encoded, err := json.Marshal(page.Comments)
+func TestTaskContextReplyFitsTheClientReplyLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		tasks            int
+		descriptionBytes int
+	}{
+		{"one task", 1, 0},
+		{"one task with a long description", 1, 20_000},
+		{"five tasks share the room", 5, 1_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := make([]model.TaskContextItem, tc.tasks)
+			threads := make([][]model.CommentWithAuthor, tc.tasks)
+			for i := range items {
+				items[i] = model.TaskContextItem{TaskID: "task-" + strconv.Itoa(i), DescriptionText: strings.Repeat("d", tc.descriptionBytes)}
+				threads[i] = htmlMCPComments(40)
+			}
+			attachTaskContextComments(items, threads, 0, 0)
+			encoded, err := json.Marshal(model.GetTaskContextResult{Tasks: items})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			if len(encoded) >= clientReplyLimit {
+				t.Fatalf("reply is %d bytes, want under %d", len(encoded), clientReplyLimit)
+			}
+			for _, item := range items {
+				if len(item.Comments) == 0 || item.CommentsTotal != 40 || !item.CommentsHasMore || item.CommentsNextOffset != len(item.Comments) {
+					t.Fatalf("%s = %d comments, total %d, has_more %v, next %d", item.TaskID, len(item.Comments), item.CommentsTotal, item.CommentsHasMore, item.CommentsNextOffset)
+				}
+			}
+		})
+	}
+}
+
+func TestTaskContextCommentsKeepOneCommentWhenTheRestFillsTheReply(t *testing.T) {
+	items := []model.TaskContextItem{{TaskID: "task-1", DescriptionText: strings.Repeat("d", 2*_mcpCommentsPageBudget)}}
+	attachTaskContextComments(items, [][]model.CommentWithAuthor{numberedMCPComments(3, 10)}, 0, 0)
+	if len(items[0].Comments) != 1 || !items[0].CommentsHasMore || items[0].CommentsNextOffset != 1 {
+		t.Fatalf("page = %d comments, has_more %v, next %d", len(items[0].Comments), items[0].CommentsHasMore, items[0].CommentsNextOffset)
+	}
+}
+
+func TestTaskCommentsWithEqualTimestampsKeepOneOrder(t *testing.T) {
+	// Imported comments can share a timestamp. Offset paging needs one order, or
+	// a thread is repeated on one page and missing from the next.
+	db := newTestDB(t)
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, id := range []string{"c-3", "c-1", "c-2"} {
+		mustExec(t, db, `INSERT INTO pm_comments (id, workspace_id, entity_type, entity_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			id, "ws-1", "task", "task-1", "user-1", "same moment", at)
+	}
+	threads, err := repository.NewPMCommentRepository(db).List(context.Background(), "task", "task-1")
 	if err != nil {
-		t.Fatalf("marshal: %v", err)
+		t.Fatalf("list comments: %v", err)
 	}
-	// The same reply also carries the task's description and state.
-	if room := clientReplyLimit - 12_000; len(encoded) >= room {
-		t.Fatalf("comments are %d bytes, want under %d", len(encoded), room)
+	ids := make([]string, 0, len(threads))
+	for _, thread := range threads {
+		ids = append(ids, thread.Comment.ID)
 	}
-	if len(page.Comments) == 0 || !page.HasMore || page.NextOffset != len(page.Comments) {
-		t.Fatalf("page = %d comments, has_more %v, next %d", len(page.Comments), page.HasMore, page.NextOffset)
+	if got := strings.Join(ids, ","); got != "c-1,c-2,c-3" {
+		t.Fatalf("order = %s, want c-1,c-2,c-3", got)
 	}
 }
 
@@ -254,26 +305,26 @@ func TestOversizeMCPResultIsAClearToolError(t *testing.T) {
 
 func TestTaskContextCommentsPageIsBoundedAndReportsMore(t *testing.T) {
 	threads := []model.CommentWithAuthor(numberedMCPComments(120, 10))
-	page := pageTaskContextComments(threads, 0, 0)
+	page := pageTaskContextComments(threads, 0, 0, _mcpCommentsPageBudget)
 	if len(page.Comments) != _mcpCommentsDefaultLimit || page.Total != 120 || !page.HasMore || page.NextOffset != _mcpCommentsDefaultLimit {
 		t.Fatalf("default page = %d comments, total %d, has_more %v, next %d", len(page.Comments), page.Total, page.HasMore, page.NextOffset)
 	}
 	if page.Comments[0].CommentID != "c-1" {
 		t.Fatalf("first comment = %s, want c-1", page.Comments[0].CommentID)
 	}
-	next := pageTaskContextComments(threads, 50, page.NextOffset)
+	next := pageTaskContextComments(threads, 50, page.NextOffset, _mcpCommentsPageBudget)
 	if next.Comments[0].CommentID != "c-51" || len(next.Comments) != 50 {
 		t.Fatalf("second page starts at %s with %d comments", next.Comments[0].CommentID, len(next.Comments))
 	}
-	tail := pageTaskContextComments(threads, 50, 100)
+	tail := pageTaskContextComments(threads, 50, 100, _mcpCommentsPageBudget)
 	if len(tail.Comments) != 20 || tail.HasMore {
 		t.Fatalf("tail = %d comments, has_more %v", len(tail.Comments), tail.HasMore)
 	}
-	past := pageTaskContextComments(threads, 50, 500)
+	past := pageTaskContextComments(threads, 50, 500, _mcpCommentsPageBudget)
 	if len(past.Comments) != 0 || past.HasMore || past.Total != 120 {
 		t.Fatalf("offset past end = %#v", past)
 	}
-	big := pageTaskContextComments([]model.CommentWithAuthor(numberedMCPComments(6, 100*1024)), 0, 0)
+	big := pageTaskContextComments([]model.CommentWithAuthor(numberedMCPComments(6, 100*1024)), 0, 0, _mcpCommentsPageBudget)
 	if len(big.Comments) == 0 || len(big.Comments) >= 6 || !big.HasMore || big.NextOffset != len(big.Comments) {
 		t.Fatalf("oversize page = %d comments, has_more %v, next %d", len(big.Comments), big.HasMore, big.NextOffset)
 	}

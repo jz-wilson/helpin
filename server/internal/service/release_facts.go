@@ -350,6 +350,7 @@ func (s *ReleaseFactsService) GetTaskContext(ctx context.Context, workspaceID st
 	workspaceKey := s.workspaceKey(ctx, workspaceID)
 
 	result := &model.GetTaskContextResult{Tasks: make([]model.TaskContextItem, 0, len(tasks))}
+	var commentThreads [][]model.CommentWithAuthor
 	for _, task := range tasks {
 		item := model.TaskContextItem{
 			TaskID:          task.ID,
@@ -391,9 +392,7 @@ func (s *ReleaseFactsService) GetTaskContext(ctx context.Context, workspaceID st
 			if err != nil {
 				return nil, err
 			}
-			page := pageTaskContextComments(comments, req.CommentsLimit, req.CommentsOffset)
-			item.Comments = page.Comments
-			item.CommentsTotal, item.CommentsHasMore, item.CommentsNextOffset = page.Total, page.HasMore, page.NextOffset
+			commentThreads = append(commentThreads, comments)
 		}
 
 		if req.IncludeLinkedDocs {
@@ -433,6 +432,10 @@ func (s *ReleaseFactsService) GetTaskContext(ctx context.Context, workspaceID st
 		}
 
 		result.Tasks = append(result.Tasks, item)
+	}
+	// Comments go last, because their page size depends on the rest of the reply.
+	if req.IncludeComments && s.commentRepo != nil {
+		attachTaskContextComments(result.Tasks, commentThreads, req.CommentsLimit, req.CommentsOffset)
 	}
 
 	sort.Slice(result.Tasks, func(i, j int) bool {
