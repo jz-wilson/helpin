@@ -35,7 +35,7 @@ func (r *PMCommentRepository) List(ctx context.Context, entityType, entityID str
 	var comments []model.PMComment
 	if err := r.db.WithContext(ctx).
 		Where("entity_type = ? AND entity_id = ?", entityType, entityID).
-		Order("created_at ASC").
+		Order("created_at ASC, id ASC").
 		Find(&comments).Error; err != nil {
 		return nil, fmt.Errorf("list comments: %w", err)
 	}
@@ -56,7 +56,7 @@ func (r *PMCommentRepository) ListByEntityIDs(ctx context.Context, entityType st
 	var comments []model.PMComment
 	if err := r.db.WithContext(ctx).
 		Where("entity_type = ? AND entity_id IN ?", entityType, entityIDs).
-		Order("entity_id ASC, created_at ASC").
+		Order("entity_id ASC, created_at ASC, id ASC").
 		Find(&comments).Error; err != nil {
 		return nil, fmt.Errorf("list comments by entity ids: %w", err)
 	}

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -71,10 +72,25 @@ func pmParityMCPToolDefinitions() []MCPToolDefinition {
 		}),
 		{
 			Name: "list_task_comments", Title: "List task comments",
-			Description: "List a task's comments with replies, newest threads last. Authors are returned by ID and name.",
-			InputSchema: taskOnly,
+			Description: "List a task's comments with replies, oldest threads first. Authors are returned by ID and name. " +
+				"Results are paged: pass limit (default 50, max 200) and offset, and follow next_offset while has_more is true. " +
+				"A page is also cut to stay under the reply size cap.",
+			InputSchema: listTaskCommentsSchema(),
 			Toolset:     MCPToolsetPM, Scope: MCPScopePMRead, Permission: authorization.PermPMRead, Module: model.ModulePM,
 		},
+	}
+}
+
+func listTaskCommentsSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"task_id": map[string]any{"type": "string", "minLength": 1},
+			"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": _mcpCommentsMaxLimit, "description": "Threads per page. Default 50."},
+			"offset":  map[string]any{"type": "integer", "minimum": 0, "description": "Threads to skip. Use next_offset from the previous page."},
+		},
+		"required":             []string{"task_id"},
+		"additionalProperties": false,
 	}
 }
 
@@ -94,9 +110,14 @@ func (s *MCPService) executePMParityMCPTool(
 	}
 	var input struct {
 		TaskID string `json:"task_id"`
+		Limit  *int   `json:"limit"`
+		Offset *int   `json:"offset"`
 	}
 	if err := decodeMCPArguments(arguments, &input); err != nil {
 		return nil, true, err
+	}
+	if (input.Limit != nil && *input.Limit < 1) || (input.Offset != nil && *input.Offset < 0) {
+		return nil, true, fmt.Errorf("%w: limit must be at least 1 and offset cannot be negative", ErrMCPInvalidArguments)
 	}
 	task, err := s.accessibleMCPTask(ctx, principal, input.TaskID)
 	if err != nil {
@@ -106,7 +127,14 @@ func (s *MCPService) executePMParityMCPTool(
 		return nil, true, ErrMCPNotFound
 	}
 	if name == "list_task_comments" {
-		result, err := s.listMCPTaskComments(ctx, task.Task.ID)
+		var limit, offset int
+		if input.Limit != nil {
+			limit = *input.Limit
+		}
+		if input.Offset != nil {
+			offset = *input.Offset
+		}
+		result, err := s.listMCPTaskComments(ctx, task.Task.ID, limit, offset)
 		return result, true, err
 	}
 	archived := name == "archive_task"
@@ -167,7 +195,7 @@ func (s *MCPService) deleteMCPTaskComment(ctx context.Context, principal *model.
 	}, nil
 }
 
-func (s *MCPService) listMCPTaskComments(ctx context.Context, taskID string) (*MCPToolResult, error) {
+func (s *MCPService) listMCPTaskComments(ctx context.Context, taskID string, limit, offset int) (*MCPToolResult, error) {
 	if s.pmComments == nil {
 		return nil, ErrMCPForbidden
 	}
@@ -175,11 +203,14 @@ func (s *MCPService) listMCPTaskComments(ctx context.Context, taskID string) (*M
 	if err != nil {
 		return nil, err
 	}
-	items := make([]map[string]any, 0, len(threads))
-	for _, thread := range threads {
-		items = append(items, mcpCommentView(thread))
+	items, paging := pagedMCPCommentViews(threads, limit, offset)
+	data := map[string]any{"items": items, "total": paging.Total, "offset": offset, "has_more": paging.HasMore}
+	summary := "Returned " + strconv.Itoa(len(items)) + " of " + strconv.Itoa(paging.Total) + " comment threads."
+	if paging.HasMore {
+		data["next_offset"] = paging.NextOffset
+		summary += " More remain: call again with offset " + strconv.Itoa(paging.NextOffset) + "."
 	}
-	return &MCPToolResult{Summary: "Returned " + strconv.Itoa(len(items)) + " comment threads.", Data: map[string]any{"items": items}}, nil
+	return &MCPToolResult{Summary: summary, Data: data}, nil
 }
 
 // mcpCommentView exposes only public comment fields and the author's ID and name.
